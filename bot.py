@@ -1,4 +1,3 @@
-
 import os
 import re
 import json
@@ -641,32 +640,106 @@ def split_message(text, limit=1800):
 # ODESLÁNÍ DO DISCORDU
 # =====================================================
 
+def split_patch_notes_into_sections(text):
+    lines = text.splitlines()
+    sections = []
+    current_section = []
+    in_class_category = False
+
+    class_names = {
+        "Warrior", "Paladin", "Hunter", "Rogue", "Priest",
+        "Shaman", "Mage", "Warlock", "Druid", "Death Knight",
+        "Monk", "Demon Hunter", "Evoker"
+    }
+
+    def save_current():
+        content = "\n".join(current_section).strip()
+
+        if content:
+            sections.append(content)
+
+    for line in lines:
+        stripped = line.strip()
+
+        # Každá hlavní kategorie začíná novou sekci.
+        if stripped.startswith("## "):
+            save_current()
+            current_section = []
+            in_class_category = "class" in stripped.casefold()
+
+            # Nadpis Class se neopakuje u každé class.
+            # Každá class bude samostatná zpráva se svým vlastním názvem.
+            if not in_class_category:
+                current_section = [stripped]
+
+            continue
+
+        # Uvnitř sekce Class začíná každá class novou zprávu.
+        if in_class_category:
+            match = re.fullmatch(r"\*\*(?:[^*]+)\*\*", stripped)
+
+            if match:
+                class_title = stripped
+                title_without_formatting = re.sub(
+                    r"\*\*", "", class_title
+                )
+
+                title_without_emoji = re.sub(
+                    r"^[^A-Za-z]+", "", title_without_formatting
+                ).strip()
+
+                if title_without_emoji in class_names:
+                    save_current()
+                    current_section = [class_title]
+                    continue
+
+        current_section.append(line)
+
+    save_current()
+
+    log(f"Rozpoznáno samostatných sekcí: {len(sections)}")
+
+    return sections
+
+
 def send_to_discord(text, source_url):
 
-    full_text = (
-        text
-        + f"\n\n🔗 [Původní článek PatchBot]({source_url})"
+    log("Rozděluji patch notes na samostatné zprávy...")
+
+    sections = split_patch_notes_into_sections(text)
+
+    if not sections:
+        raise RuntimeError(
+            "Nepodařilo se rozdělit patch notes na samostatné sekce."
+        )
+
+    # Odkaz na originál připojíme pouze na konec poslední sekce.
+    sections[-1] += (
+        f"\n\n🔗 [Původní článek PatchBot]({source_url})"
     )
 
-    chunks = split_message(full_text, limit=1800)
+    # Pokud je některá sekce příliš dlouhá, rozdělí se na více zpráv.
+    messages = []
+
+    for section in sections:
+        messages.extend(split_message(section, limit=1800))
 
     log(
-        f"Celkový překlad: {len(full_text)} znaků. "
-        f"Odesílám {len(chunks)} zpráv."
+        f"Připraveno {len(messages)} samostatných Discord zpráv."
     )
 
-    for index, chunk in enumerate(chunks):
+    for index, message in enumerate(messages):
 
         log(
-            f"Odesílám část {index + 1}/{len(chunks)} "
-            f"({len(chunk)} znaků)."
+            f"Odesílám zprávu {index + 1}/{len(messages)} "
+            f"({len(message)} znaků)."
         )
 
         response = SESSION.post(
             f"{DISCORD_API}/channels/{TARGET_CHANNEL_ID}/messages",
             headers=discord_headers(),
             json={
-                "content": chunk,
+                "content": message,
                 "allowed_mentions": {"parse": []}
             },
             timeout=30
@@ -674,13 +747,15 @@ def send_to_discord(text, source_url):
 
         if response.status_code not in (200, 201):
             raise RuntimeError(
-                f"Discord odmítl část {index + 1}: "
+                f"Discord odmítl zprávu {index + 1}: "
                 f"{response.status_code} - {response.text[:1000]}"
             )
 
         time.sleep(1)
 
-    log(f"Úspěšně odesláno všech {len(chunks)} částí.")
+    log(
+        f"Úspěšně odesláno všech {len(messages)} samostatných zpráv."
+    )
 
 
 # =====================================================
